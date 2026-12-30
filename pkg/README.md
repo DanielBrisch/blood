@@ -41,6 +41,7 @@ Gzip, Deflate and Zstandard are in `std.compress`.
 - `pg`: a PostgreSQL client
 - `redis` (early): a Redis client
 - `sql`, `sql.sqlite`, `sql.pg`: one interface for SQL databases, on `bsqlite` or `pg`
+- `tigerbeetle` (early): a TigerBeetle client over its C library (Linux)
 
 ## Networking
 

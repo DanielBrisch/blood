@@ -1,0 +1,85 @@
+/// Needs a TigerBeetle server at `TB_ADDRESS` (127.0.0.1:3001 by default); see README.md.
+namespace tigerbeetle
+
+priv fn address() -> str needs { std.sys.Env } { std.sys.Env.var("TB_ADDRESS") ?? "127.0.0.1:3001" }
+
+/// Fresh ids on every run, because the server keeps the earlier ones.
+priv fn random_u64() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(8)? { n = (n << 8) | b.to_u64() }
+    n | 1
+}
+
+priv fn fresh(n: u64) -> U128 needs { std.sys.Random } fails { std.os.Errno } { U128 { lo: random_u64()?, hi: n + 1 } }
+
+priv fn balances(c: Client, id: U128) -> Account needs { Native } fails { Error } { c.lookup_accounts([id])?[0] }
+
+@tag("live")
+test "reserve, post, void and overdraft" {
+    provide { std.sys.Host, Native } {
+        let c = Client.open(0, address())?
+        defer c.close()
+        let bank = fresh(1)?
+        let ana = fresh(2)?
+        let rs = c.create_accounts([
+            Account { id: bank, ledger: 1, code: 1 },
+            Account { id: ana, ledger: 1, code: 2, flags: DEBITS_MUST_NOT_EXCEED_CREDITS },
+        ])?
+        assert rs[0].status == CREATED && rs[1].status == CREATED
+
+        let fund = Transfer { id: fresh(3)?, debit_account_id: bank, credit_account_id: ana, amount: U128 { lo: 1_000 }, ledger: 1, code: 1 }
+        assert c.create_transfers([fund.clone()])?[0].status == CREATED
+        assert c.create_transfers([fund])?[0].status == TRANSFER_EXISTS
+
+        let hold = fresh(4)?
+        let out = Transfer { id: hold, debit_account_id: ana, credit_account_id: bank, amount: U128 { lo: 600 }, ledger: 1, code: 1, flags: PENDING }
+        assert c.create_transfers([out.clone()])?[0].status == CREATED
+        assert balances(c, ana)?.debits_pending.lo == 600
+        assert c.create_transfers([Transfer { id: fresh(5)?, ..out.clone() }])?[0].status == EXCEEDS_CREDITS
+
+        assert c.create_transfers([Transfer { id: fresh(6)?, pending_id: hold, amount: AMOUNT_MAX, flags: POST_PENDING }])?[0].status == CREATED
+        assert balances(c, ana)?.debits_posted.lo == 600
+        assert c.create_transfers([Transfer { id: fresh(7)?, pending_id: hold, flags: VOID_PENDING }])?[0].status == PENDING_ALREADY_POSTED
+
+        let second = fresh(8)?
+        assert c.create_transfers([Transfer { id: second, amount: U128 { lo: 400 }, ..out }])?[0].status == CREATED
+        assert c.create_transfers([Transfer { id: fresh(9)?, pending_id: second, flags: VOID_PENDING }])?[0].status == CREATED
+        let end = balances(c, ana)?
+        assert end.debits_pending.lo == 0 && end.debits_posted.lo == 600 && end.credits_posted.lo == 1_000
+        assert c.lookup_accounts([fresh(10)?])?.is_empty()
+    }
+}
+
+@tag("live")
+test "concurrent tasks share one client" {
+    provide { std.sys.Host, Native, std.tasks.PoolTasks } {
+        let c = Client.open(0, address())?
+        defer c.close()
+        let a = fresh(1)?
+        let b = fresh(2)?
+        let _ = c.create_accounts([Account { id: a, ledger: 1, code: 1 }, Account { id: b, ledger: 1, code: 1 }])?
+        let seed = random_u64()?
+        let tasks: Vec<u64> = [i for i in 0..64]
+        let results = std.tasks.par_map(tasks, { t =>
+            let batch: Vec<Transfer> = []
+            for i in 0..500 {
+                batch.push(Transfer { id: U128 { lo: seed, hi: t * 1_000 + i + 1 }, debit_account_id: a, credit_account_id: b, amount: U128 { lo: 1 }, ledger: 1, code: 1 })
+            }
+            try c.create_transfers(batch)
+        })
+        for done in results {
+            let rs = done.clone()?
+            for r in rs { std.test.assert_eq("status", r.status, CREATED) }
+        }
+        assert balances(c, b)?.credits_posted.lo == 32_000
+    }
+}
+
+@tag("live")
+test "calls after close fail" {
+    provide { std.sys.Host, Native } {
+        let c = Client.open(0, address())?
+        c.close()
+        assert (try c.lookup_accounts([U128 { lo: 1 }])) is .Err(.Closed)
+    }
+}

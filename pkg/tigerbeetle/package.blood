@@ -1,0 +1,21 @@
+/// `tigerbeetle`: a blocking client for the TigerBeetle ledger (`namespace tigerbeetle`) over the
+/// official C library, `tb_client` 0.18.2. `tigerbeetle.c` turns its callbacks into blocking calls.
+///
+/// Trust boundary: `tb_client` runs as native code in the host process. Consumers opt in with
+/// `Dep { name: "tigerbeetle", allow_ffi: true }` and wire `provide { tigerbeetle.Native }` at a root.
+Package {
+    name: "tigerbeetle"
+    src: "."
+    caps: []
+    test_caps: [.Env, .Random, .Scheduler]
+    deps: []
+    ffi: Ffi {
+        symbols: ["blood_tb_*"]
+        linux: Link {
+            c_sources: ["tigerbeetle.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-I/usr/local/include"]
+            libs: ["tb_client"]
+            ld_flags: ["-L/usr/local/lib", "-pthread"]
+        }
+    }
+}
