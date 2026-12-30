@@ -76,6 +76,7 @@ for tests), `std.Log` (service; `log` provides sinks), `cli` (`cli.Command` CLI 
 | `sql` | one interface for SQL databases, on `bsqlite` or `pg` | `Clock` |
 | `sql.sqlite` | one interface for SQL databases, on `bsqlite` or `pg` | `Clock`, `Fs`, `Random`, `Stdio` |
 | `sql.pg` | one interface for SQL databases, on `bsqlite` or `pg` | `Clock`, `Fs`, `Net`, `Random` |
+| `tigerbeetle` (early) | a TigerBeetle client (Linux) | `ffi` |
 
 ## Networking
 
