@@ -28,6 +28,7 @@ provide { std.sys.Host, tigerbeetle.Native } {
 - **Timeouts:** after `Error.Timeout` the operation may still have been applied. Send it again with the same ids; `is_applied` accepts both `CREATED` and `TRANSFER_EXISTS`.
 - **Concurrency:** tasks can share one `Client`. `tb_client` merges concurrent calls into one batch.
 - **Batch size:** up to 8,189 events. A server started with `--development` accepts fewer and answers `Error.Batch`.
+- **Logs:** `tb_client` writes its errors and warnings to stderr. While a server is down, the package shows one failed connection every 30 seconds per process and counts the ones it omits.
 
 ## Native dependency
 

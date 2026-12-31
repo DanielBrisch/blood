@@ -7,11 +7,47 @@
 #include "tb_client.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 enum { ERR_BATCH = -100, ERR_CLOSED = -1, ERR_TIMEOUT = -2, ERR_MEMORY = -3, ERR_RESULT = -4 };
+
+enum { LOG_INTERVAL_S = 30 };
+
+// Without a callback, tb_client writes its errors and warnings to stderr, and while a server is
+// down it repeats the same warning several times per second. This keeps the output and thins out
+// only that warning. Clients log from their own threads.
+static void on_log(TB_LOG_LEVEL level, const uint8_t *text, uint32_t size) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static time_t quiet_until;
+    static uint64_t omitted;
+    static const char repeated[] = "on_connect: error";
+
+    if (level > TB_LOG_WARN) return;
+    const char *name = level == TB_LOG_ERR ? "error" : "warning";
+    if (level == TB_LOG_ERR || !memmem(text, size, repeated, sizeof repeated - 1)) {
+        fprintf(stderr, "%s%.*s\n", name, (int)size, (const char *)text);
+        return;
+    }
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    pthread_mutex_lock(&lock);
+    if (now.tv_sec < quiet_until) {
+        omitted++;
+    } else {
+        char note[48] = "";
+        if (omitted) snprintf(note, sizeof note, " (%llu similar omitted)", (unsigned long long)omitted);
+        fprintf(stderr, "%s%.*s%s\n", name, (int)size, (const char *)text, note);
+        quiet_until = now.tv_sec + LOG_INTERVAL_S;
+        omitted = 0;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+// The callback is one per process. If the program has set its own, that one stays.
+static void set_log(void) { tb_client_register_log_callback(on_log, false); }
 
 typedef struct {
     tb_batch_t batch;
@@ -58,6 +94,8 @@ static void on_completion(uintptr_t ctx, tb_batch_t *batch, uint64_t timestamp,
 
 // Returns a handle, or 0 with the TB_INIT_STATUS in *status.
 uint64_t blood_tb_open(uint64_t cluster, const uint8_t *address, size_t address_len, uint32_t *status) {
+    static pthread_once_t log_once = PTHREAD_ONCE_INIT;
+    pthread_once(&log_once, set_log);
     tb_client_t *client = calloc(1, sizeof *client);
     if (!client) {
         *status = TB_INIT_OUT_OF_MEMORY;
