@@ -1,0 +1,157 @@
+/// Blocking TigerBeetle client. Tasks can share one `Client`: `tb_client` merges concurrent calls
+/// into one batch.
+namespace tigerbeetle
+
+/// A 128-bit integer in the byte order TigerBeetle uses.
+@repr(C) @derive(Copy, Eq, Hash, Show)
+pub struct U128 { pub lo: u64, pub hi: u64 = 0 }
+
+@repr(C) @derive(Eq, Show)
+pub struct Account {
+    pub id: U128
+    pub debits_pending: U128 = U128 { lo: 0 }
+    pub debits_posted: U128 = U128 { lo: 0 }
+    pub credits_pending: U128 = U128 { lo: 0 }
+    pub credits_posted: U128 = U128 { lo: 0 }
+    pub user_data_128: U128 = U128 { lo: 0 }
+    pub user_data_64: u64 = 0
+    pub user_data_32: u32 = 0
+    pub reserved: u32 = 0
+    pub ledger: u32
+    pub code: u16
+    pub flags: u16 = 0
+    pub timestamp: u64 = 0
+}
+
+@repr(C) @derive(Eq, Show)
+pub struct Transfer {
+    pub id: U128
+    pub debit_account_id: U128 = U128 { lo: 0 }
+    pub credit_account_id: U128 = U128 { lo: 0 }
+    pub amount: U128 = U128 { lo: 0 }
+    pub pending_id: U128 = U128 { lo: 0 }
+    pub user_data_128: U128 = U128 { lo: 0 }
+    pub user_data_64: u64 = 0
+    pub user_data_32: u32 = 0
+    pub timeout: u32 = 0
+    pub ledger: u32 = 0
+    pub code: u16 = 0
+    pub flags: u16 = 0
+    pub timestamp: u64 = 0
+}
+
+/// The answer for each account or transfer sent, in the same order.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Created { pub timestamp: u64 = 0, pub status: u32 = 0, pub reserved: u32 = 0 }
+
+pub const CREATED: u32 = 0xFFFF_FFFF
+pub const ACCOUNT_EXISTS: u32 = 21
+pub const TRANSFER_EXISTS: u32 = 46
+pub const DEBIT_ACCOUNT_NOT_FOUND: u32 = 21
+pub const CREDIT_ACCOUNT_NOT_FOUND: u32 = 22
+pub const PENDING_NOT_FOUND: u32 = 25
+pub const PENDING_ALREADY_POSTED: u32 = 33
+pub const PENDING_ALREADY_VOIDED: u32 = 34
+pub const EXCEEDS_CREDITS: u32 = 54
+pub const ID_ALREADY_FAILED: u32 = 68
+
+pub const ACCOUNT_LINKED: u16 = 1
+pub const DEBITS_MUST_NOT_EXCEED_CREDITS: u16 = 2
+pub const CREDITS_MUST_NOT_EXCEED_DEBITS: u16 = 4
+
+pub const LINKED: u16 = 1
+pub const PENDING: u16 = 2
+pub const POST_PENDING: u16 = 4
+pub const VOID_PENDING: u16 = 8
+
+/// Posts the full amount of a pending transfer.
+pub const AMOUNT_MAX: U128 = U128 { lo: std.u64.MAX, hi: std.u64.MAX }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// `TB_INIT_STATUS` from the C library.
+    Init(u32)
+    Closed
+    /// No answer in time. The operation may have been applied: retry it with the same ids.
+    Timeout
+    OutOfMemory
+    /// `TB_BATCH_STATUS` from the C library.
+    Batch(u32)
+    BadResult
+}
+
+@repr(C) @derive(Copy)
+pub struct InitStatus { pub code: u32 = 0 }
+
+pub shareable extern service Native {
+    fn open(cluster: u64, address: [u8], mut status: InitStatus) -> u64 = "blood_tb_open"
+    fn close(handle: u64) -> () = "blood_tb_close"
+    fn create_accounts(h: u64, xs: [Account], mut out: [Created], timeout_ms: u32) -> i64 = "blood_tb_create_accounts"
+    fn create_transfers(h: u64, xs: [Transfer], mut out: [Created], timeout_ms: u32) -> i64 = "blood_tb_create_transfers"
+    fn lookup_accounts(h: u64, ids: [U128], mut out: [Account], timeout_ms: u32) -> i64 = "blood_tb_lookup_accounts"
+    fn lookup_transfers(h: u64, ids: [U128], mut out: [Transfer], timeout_ms: u32) -> i64 = "blood_tb_lookup_transfers"
+}
+
+@derive(Copy)
+pub struct Client { priv raw: u64, priv timeout_ms: u32 }
+
+/// Connects to a cluster. `address` is `port` or `ip:port`, separated by commas.
+pub fn Client.open(cluster: u64, address: str, timeout_ms: u32 = 5_000) -> Client needs { Native } fails { Error } {
+    let status = InitStatus {}
+    let raw = Native.open(cluster, address, mut status)
+    if raw == 0 { fail .Init(status.code) }
+    Client { raw, timeout_ms }
+}
+
+/// Closes the client. Later calls fail with `Closed`.
+pub fn Client.close(c: Client) needs { Native } { Native.close(c.raw) }
+
+/// Creates accounts, with one result per account. A batch takes up to 8,189 events.
+pub fn Client.create_accounts(c: Client, xs: [Account]) -> Vec<Created> needs { Native } fails { Error } {
+    let out = Vec.filled(xs.len(), Created {})
+    exact(Native.create_accounts(c.raw, xs, mut out, c.timeout_ms), xs.len())?
+    out
+}
+
+/// Creates transfers, with one result per transfer in the same order.
+pub fn Client.create_transfers(c: Client, xs: [Transfer]) -> Vec<Created> needs { Native } fails { Error } {
+    let out = Vec.filled(xs.len(), Created {})
+    exact(Native.create_transfers(c.raw, xs, mut out, c.timeout_ms), xs.len())?
+    out
+}
+
+/// Returns only the accounts found.
+pub fn Client.lookup_accounts(c: Client, ids: [U128]) -> Vec<Account> needs { Native } fails { Error } {
+    let zero = U128 { lo: 0 }
+    let out = Vec.filled(ids.len(), Account { id: zero, ledger: 0, code: 0 })
+    let n = count(Native.lookup_accounts(c.raw, ids, mut out, c.timeout_ms))?
+    out.truncate(n)
+    out
+}
+
+/// Returns only the transfers found.
+pub fn Client.lookup_transfers(c: Client, ids: [U128]) -> Vec<Transfer> needs { Native } fails { Error } {
+    let zero = U128 { lo: 0 }
+    let out = Vec.filled(ids.len(), Transfer { id: zero })
+    let n = count(Native.lookup_transfers(c.raw, ids, mut out, c.timeout_ms))?
+    out.truncate(n)
+    out
+}
+
+/// The transfer is stored, now or by an earlier identical send.
+pub fn Created.is_applied(r: Created) -> bool { r.status == CREATED || r.status == TRANSFER_EXISTS }
+
+priv fn exact(n: i64, want: u64) fails { Error } {
+    if count(n)? != want { fail .BadResult }
+}
+
+priv fn count(n: i64) -> u64 fails { Error } {
+    if n >= 0 { return n.to_u64() }
+    match n {
+        -1 => fail .Closed,
+        -2 => fail .Timeout,
+        -3 => fail .OutOfMemory,
+        -4 => fail .BadResult,
+        _ => fail .Batch((-100 - n).to_u32()),
+    }
+}

@@ -290,12 +290,20 @@ pub fn ci_pkg_select_targets(members: [str], diff_lines: [str]) -> Result<Vec<(s
     .Ok(out)
 }
 
-priv const CI_PKG_OPTIONAL_LIBS: [str; 5] = ["-lopenblas", "-lngtcp2", "-lngtcp2_crypto_ossl", "-lblst", "-lsecp256k1"]
-priv const CI_PKG_OPTIONAL_HEADER_PHRASES: [str; 4] = [
+priv const CI_PKG_OPTIONAL_LIBS: [str; 6] = [
+    "-lopenblas",
+    "-lngtcp2",
+    "-lngtcp2_crypto_ossl",
+    "-lblst",
+    "-lsecp256k1",
+    "-ltb_client",
+]
+priv const CI_PKG_OPTIONAL_HEADER_PHRASES: [str; 5] = [
     "'cblas.h' file not found",
     "'blst.h' file not found",
     "'secp256k1.h' file not found",
     "'secp256k1_recovery.h' file not found",
+    "'tb_client.h' file not found",
 ]
 
 priv fn ci_pkg_has_ngtcp2_missing_header(why: str) -> bool {
